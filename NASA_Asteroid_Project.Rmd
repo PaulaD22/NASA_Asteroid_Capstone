@@ -1,0 +1,761 @@
+---
+title: "Predicting Potentially Hazardous Asteroids Using Machine Learning"
+author: "Paula Dean"
+date: "2026-12-12"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+  word_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = TRUE
+)
+
+# Specify the CRAN repository for automatic package installation
+options(repos = c(CRAN = "https://cloud.r-project.org"))
+```
+
+
+# 1. Introduction
+Asteroids are basically small rocks that orbit the Sun. When an asteroid gets too close to Earth and is large enough to cause harm, we consider it "potentially hazardous". This classified as potentially hazardous is when its minimum orbit intersection distance (MOID) with Earth is 0.05 astronomical units (AU) or less and its absolute magnitude (H) is 22 or less. Absolute magnitude is used to help estimate the size of an asteroid.
+
+The size of an asteroid is often estimated by its absolute magnitude, which is a way to measure how big it is. By using data science and machine learning, we can determine what makes an asteroid hazardous or not. This is important because it helps us understand which asteroids could potentially be a threat to our planet.
+
+I came across some interesting data on NASA's Jet Propulsion Laboratory website, which has a huge collection of information on small objects in space. The dataset is quite extensive, with 43,361 observations and 14 different types of information, including details like the names of the asteroids, their movement patterns, and whether they pose a potential threat. You can find all sorts of details about these asteroids, from their characteristics to their orbits. This information can be really useful in understanding more about these space objects and how they might affect us.
+
+This project is trying to determine if we can use some information about an asteroid's path to find out if it's going to be a problem. We're using a simple approach and two other techniques, Logistic Regression and Random Forest, to see which one is better at making predictions. The goal is to compare how well each method can predict whether an asteroid is hazardous or not. We want to know which method works best so we can use it to classify asteroids.
+
+When looking at asteroids, it's important to consider the big picture and how well the model performs overall, rather than just focusing on the ones that pose a threat. Most asteroids in the dataset are not a threat, so it's essential to evaluate the model's ability to identify the hazardous ones accurately. The project intentionally leaves out certain details, such as an asteroid's brightness and its proximity to Earth, when assessing its potential threat, because these factors are already taken into account when determining if an asteroid is hazardous. This approach helps to get a more comprehensive understanding of the model's capabilities.
+
+This project is designed to guide you through the process of preparing data, examining it in detail, applying machine learning techniques, and evaluating the performance of models using a real-world scientific dataset. Note that the goal is not to predict asteroid impacts or replace the existing methods used by NASA. Instead, it focuses on demonstrating how to work with a specific set of data, allowing you to gain hands-on experience with data preparation, analysis, and model evaluation. The project is not intended to be a forecasting tool or a substitute for established methods, but rather a learning opportunity to explore the application of machine learning in a scientific context.
+
+# 2. Methods and Analysis
+## 2.1 Data Import
+
+I got the asteroid dataset and downloaded it from NASA's Jet Propulsion Laboratory website then found Small-Body Database in CSV format which I downloaded. I then imported it into R using the read.csv() function. The imported dataset was verified to contain 43,361 observations and 14 variables. I reviewed the column names so i could identify the available asteroid characteristics and classification variables.
+
+```{r data-import}
+# Import the NASA asteroid dataset
+asteroids <- read.csv("sbdb_query_results.csv")
+
+# Verify the dimensions of the dataset
+dim(asteroids)
+
+# Display the column names
+names(asteroids)
+```
+## 2.2 Initial Data Inspection
+I took a first look at the data to see how it's set up and what kinds of information it contains. To get a better understanding of things, I used some tools like str(), head(), and summary() to check the data out and spot any issues that might cause problems later on. This helped get the data ready for analysis.
+
+```{r data-inspection}
+# Examine the structure and data types
+str(asteroids)
+
+# Display the first six observations
+head(asteroids)
+
+# Generate descriptive statistics
+summary(asteroids)
+```
+## 2.3 Data Quality Assessment
+I took a closer look at the data to see if anything was missing or not quite right. I checked for duplicate records and asteroid identifiers, but didn't find any. What I did find was that 135 observations didn't have a clear hazard classification. I also noticed that some numbers were missing in the absolute magnitude and minimum orbit intersection distance variables.
+
+The study found that there's a big difference between the number of asteroids that could be a threat and those that are not, with many more asteroids being safe than dangerous.
+
+```{r data-quality}
+# Count missing values in each column
+colSums(is.na(asteroids))
+
+# Count duplicate records
+sum(duplicated(asteroids))
+
+# Count duplicate asteroid identifiers
+sum(duplicated(asteroids$spkid))
+
+# Examine the target variable distribution
+table(asteroids$pha, useNA = "ifany")
+
+# Calculate the percentage of each classification
+prop.table(table(asteroids$pha)) * 100
+```
+## 2.4 Data Cleaning
+If an observation did not have a known hazard classification they were removed because I required a known target value. The hazard classification was then simplified into two categories: N and Y.
+
+The dataset had 43,226 observations and 14 variables after I cleaned it. Most of these, 40,669, were not hazardous. But 2,557 were potentially hazardous. This works out to about 94% being safe and around 6% being potentially dangerous.
+
+```{r data-cleaning}
+# Retain only asteroids with known hazard classifications
+asteroids_clean <- subset(asteroids, pha %in% c("Y", "N"))
+
+# Convert the target variable to a categorical factor
+asteroids_clean$pha <- factor(asteroids_clean$pha,
+                              levels = c("N", "Y"))
+
+# Verify the dimensions of the cleaned dataset
+dim(asteroids_clean)
+
+# Verify the classification counts
+table(asteroids_clean$pha)
+
+# Calculate the updated classification percentages
+prop.table(table(asteroids_clean$pha)) * 100
+```
+## 2.5 Exploratory Data Analysis
+
+### 2.5.1 Hazard Classification Distribution
+A chart was made to show how asteroids are classified as hazards. It's clear that most asteroids are not a threat - about 94% are safe, while only a small number, around 6%, might be dangerous. This big difference between the two groups is easy to see.
+
+The problem is that the results can be skewed, so just looking at how often the model gets it right overall isn't a great way to judge how well it's working. To get a better sense of things, I will also look at the balanced accuracy, sensitivity, and specificity to see how well the classification models are doing.
+
+The model's ability to spot potentially hazardous asteroids is measured by sensitivity, and its ability to correctly identify non-hazardous ones is measured by specificity. To get a balanced view, I calculated the average of sensitivity and specificity, which I call balanced accuracy. This way, we give equal weight to both types of asteroids, whether they're common or rare in the dataset.
+
+```{r hazard-distribution}
+# Count asteroids by hazard classification
+hazard_counts <- table(asteroids_clean$pha)
+
+# Create a bar chart of the classifications
+barplot(hazard_counts,
+        names.arg = c("Non-Hazardous", "Potentially Hazardous"),
+        col = c("steelblue", "tomato"),
+        main = "Distribution of Asteroid Hazard Classifications",
+        xlab = "Hazard Classification",
+        ylab = "Number of Asteroids")
+``` 
+
+## 2.6 Training and Test Data Preparation
+I split the cleaned data into two parts: one for training and one for testing. To make sure both parts had a similar mix of hazard types, I used a special kind of sampling. This way, I could be sure that the results would be reliable. I also set a random seed so I could get the same results if I did it again.
+
+I had 34,582 observations in the training dataset and 8,644 in the test dataset. The two datasets were similar to the cleaned dataset in terms of classification percentages. I also double-checked to make sure no asteroid identifiers were in both datasets.
+
+They saved the test dataset to use at the end to see how well the chosen classification model worked.
+
+```{r load-packages}
+# Install caret if it is not already installed
+if (!require("caret")) {
+  install.packages("caret")
+}
+
+# Load the caret package
+library(caret)
+```
+```{r data-partition}
+
+# Set the random seed for reproducibility
+set.seed(1)
+
+# Create a stratified 80/20 data partition
+train_index <- createDataPartition(asteroids_clean$pha,
+                                   p = 0.80,
+                                   list = FALSE)
+
+# Create the training dataset
+train_data <- asteroids_clean[train_index, ]
+
+# Create the test dataset
+test_data <- asteroids_clean[-train_index, ]
+
+# Verify the dimensions of both datasets
+dim(train_data)
+dim(test_data)
+
+# Verify the classification distribution
+prop.table(table(train_data$pha)) * 100
+prop.table(table(test_data$pha)) * 100
+
+# Verify that no asteroid appears in both datasets
+sum(train_data$spkid %in% test_data$spkid)
+
+```
+## 2.7 Predictor Selection and Exploration
+### 2.7.1 Correlation Analysis
+I looked at how eight numbers that might predict things were connected to the characteristics of orbits. This was done using just the data I had set aside for training.
+There's a clear link between a few key things: how far a planet is from the sun at its closest and farthest points, and how long it takes to orbit. I kept these connections in mind when choosing what to use to make predictions, so I could avoid repeating and make the models easier to understand.
+
+```{r predictor-correlation}
+
+# Select candidate numerical predictors
+predictor_names <- c("e", "a", "q", "i",
+                     "om", "w", "ad", "per")
+
+# Calculate correlations using training data only
+correlation_matrix <- cor(train_data[, predictor_names])
+
+# Display the correlation matrix
+round(correlation_matrix, 3)
+
+```
+### 2.7.2 Final Predictor Selection
+I looked at how things are related and what the project is trying to do, and I picked six things about orbits to help make predictions with the models.
+
+The selected predictors include:
+Eccentricity (e)
+Semi-major axis (a)
+Perihelion distance (q)
+Inclination (i)
+Longitude of the ascending node (om)
+Argument of perihelion (w)
+
+The distance from the sun and the time it takes to orbit were left out because they are closely linked to the main axis, with a very strong connection of 0.999 and 0.955. Some other characteristics of the orbit are related to each other, but I kept them to see how well they work together to make predictions.
+
+The six chosen predictors and the hazard classification variable were used to make the datasets for modeling.
+
+I ended up with a training set that had 34,582 examples and seven different pieces of information, and none of them were missing. The test set, which I kept separate, had 8,644 examples and the same seven pieces of information.
+
+```{r final-predictors}
+
+# Define the selected predictor variables
+final_predictors <- c("e", "a", "q", "i", "om", "w")
+
+# Create the training dataset for modeling
+train_model <- train_data[, c("pha", final_predictors)]
+
+# Create the reserved test dataset for final evaluation
+test_model <- test_data[, c("pha", final_predictors)]
+
+# Verify the dimensions of the modeling datasets
+dim(train_model)
+dim(test_model)
+
+# Verify the selected variable names
+names(train_model)
+
+# Check for missing values in the training dataset
+colSums(is.na(train_model))
+
+```
+## 2.8 Model Development
+### 2.8.1 Baseline Classification Model
+I started with a basic model to compare the machine learning results. This simple model labeled every asteroid as non-hazardous, since that's the classification I see most often.
+
+The basic model achieved an overall accuracy of 94.08%, but it failed to identify any potentially hazardous asteroids. The sensitivity was 0%, and the balanced accuracy was 50%. This shows why relying only on overall accuracy can be misleading when the data is not balanced.
+
+```{r baseline-model}
+
+# Identify the majority classification in the training data
+majority_class <- names(which.max(table(train_model$pha)))
+
+# Display the majority classification
+majority_class
+
+# Generate baseline predictions using the training dataset
+baseline_predictions <- factor(
+  rep(majority_class, nrow(train_model)),
+  levels = c("N", "Y")
+)
+
+# Calculate baseline accuracy
+baseline_accuracy <- mean(
+  baseline_predictions == train_model$pha
+)
+
+# Display baseline accuracy
+baseline_accuracy
+
+# Generate the baseline confusion matrix
+confusionMatrix(baseline_predictions,
+                train_model$pha,
+                positive = "Y")
+
+```
+### 2.8.2 Logistic Regression Model
+I started with logistic regression as the first model to classify things. This model looked at six things about the orbit of an asteroid to figure out how likely it was to be a problem.
+The model was taught with a set of training data, and then I looked at a summary to see how the variables that predict things relate to the hazard classification. I also checked to make sure the model worked correctly and gave the right results.
+
+```{r logistic-regression}
+
+# Train the logistic regression model
+logistic_model <- glm(
+  pha ~ e + a + q + i + om + w,
+  data = train_model,
+  family = binomial(link = "logit")
+)
+
+# Display the model summary
+summary(logistic_model)
+
+# Verify that the model converged
+logistic_model$converged
+
+```
+### 2.8.3 Logistic Regression Predictions
+I used a logistic regression model to come up with predicted probabilities, which then turned into a hazard classifications. This was done using a standard cutoff point of 0.50 to decide what was a hazard and what wasn't.
+The first model got about 94.07% of the training right. But it only spotted one out of 2,046 asteroids that could be dangerous. This showed that the usual threshold for classifying things wasn't working well for finding the ones that are different from the rest.
+To better spot asteroids that could be dangerous, another way of deciding what's hazardous was tried out. This was done to improve how to identify asteroids that could potentially cause harm.
+
+```{r logistic-predictions}
+
+# Generate predicted probabilities using the training data
+logistic_probabilities <- predict(
+  logistic_model,
+  newdata = train_model,
+  type = "response"
+)
+
+# Convert probabilities into binary classifications
+logistic_predictions <- factor(
+  ifelse(logistic_probabilities >= 0.50, "Y", "N"),
+  levels = c("N", "Y")
+)
+
+# Calculate the classification accuracy
+logistic_accuracy <- mean(
+  logistic_predictions == train_model$pha
+)
+
+# Display the classification accuracy
+logistic_accuracy
+
+# Generate and store the confusion matrix
+logistic_cm <- confusionMatrix(
+  logistic_predictions,
+  train_model$pha,
+  positive = "Y"
+)
+
+# Display the confusion matrix and performance statistics
+logistic_cm
+
+```
+### 2.8.4 Internal Validation Dataset
+The data they used to train the model was split into two parts: one for developing the model and another for checking how well it works, with 80% going to one and 20% to the other.
+
+I had 27,666 observations in the development set and 6,916 in the validation set. Both sets had a similar mix of hazard classifications.
+
+This extra split let me check how well the model was working and the points at which said something was one thing or another, all without using the test data I had set aside.
+
+```{r internal-validation}
+
+# Set the random seed for reproducibility
+set.seed(1)
+
+# Partition the existing training dataset
+validation_index <- createDataPartition(
+  train_model$pha,
+  p = 0.80,
+  list = FALSE
+)
+
+# Create the model development dataset
+development_data <- train_model[validation_index, ]
+
+# Create the internal validation dataset
+validation_data <- train_model[-validation_index, ]
+
+# Verify the dimensions of both datasets
+dim(development_data)
+dim(validation_data)
+
+# Verify the classification distributions
+prop.table(table(development_data$pha)) * 100
+prop.table(table(validation_data$pha)) * 100
+```
+
+### 2.8.5 Logistic Regression Threshold Optimization
+The standard cutoff point of 0.50 didn't work well for finding asteroids that could be dangerous. This was because a lot of asteroids that could be hazardous were mistakenly labeled as safe. So, to get better results, I tried different cutoff points using the internal validation dataset to see what worked best.
+
+To find the best cutoff point, I used a measure called balanced accuracy. What I found was that setting the threshold at 0.05 gave the best results, with a balanced accuracy of 69.23%. This was a good balance between spotting asteroids that could be dangerous and correctly identifying those that are not a threat.
+
+```{r threshold-optimization}
+
+# Train logistic regression using the development dataset
+logistic_dev_model <- glm(
+  pha ~ e + a + q + i + om + w,
+  data = development_data,
+  family = binomial(link = "logit")
+)
+
+# Generate probabilities using the internal validation dataset
+validation_probabilities <- predict(
+  logistic_dev_model,
+  newdata = validation_data,
+  type = "response"
+)
+
+# Define the probability thresholds to evaluate
+thresholds <- seq(0.01, 0.50, by = 0.01)
+
+# Evaluate each classification threshold
+threshold_results <- do.call(rbind, lapply(thresholds, function(t) {
+
+  predictions <- factor(
+    ifelse(validation_probabilities >= t, "Y", "N"),
+    levels = c("N", "Y")
+  )
+
+  cm <- confusionMatrix(
+    predictions,
+    validation_data$pha,
+    positive = "Y"
+  )
+
+  data.frame(
+    Threshold = t,
+    Accuracy = unname(cm$overall["Accuracy"]),
+    Sensitivity = unname(cm$byClass["Sensitivity"]),
+    Specificity = unname(cm$byClass["Specificity"]),
+    Balanced_Accuracy = unname(cm$byClass["Balanced Accuracy"])
+  )
+}))
+
+# Identify the threshold with the highest balanced accuracy
+best_threshold <- threshold_results[
+  which.max(threshold_results$Balanced_Accuracy), ]
+
+# Display the optimal threshold and performance metrics
+best_threshold
+```
+
+### 2.8.6 Threshold Performance Visualization
+We can see how changing the threshold affects its ability to detect things correctly. We see this in a graph that helps us find the best balance between finding potentially dangerous asteroids and avoiding wrong classifications. 
+
+I found that setting the threshold to 0.05 gives us the highest balanced accuracy, which is marked with a dashed line on the graph. This is important because it helps us make sure we're catching the asteroids we need to, while also not getting too many false alarms.
+
+```{r threshold-visualization}
+
+# Plot balanced accuracy across classification thresholds
+plot(
+  threshold_results$Threshold,
+  threshold_results$Balanced_Accuracy,
+  type = "l",
+  col = "steelblue",
+  lwd = 3,
+  ylim = c(0, 1),
+  main = "Logistic Regression Threshold Performance",
+  xlab = "Classification Threshold",
+  ylab = "Performance"
+)
+
+# Add sensitivity to the visualization
+lines(
+  threshold_results$Threshold,
+  threshold_results$Sensitivity,
+  col = "tomato",
+  lwd = 2
+)
+
+# Add specificity to the visualization
+lines(
+  threshold_results$Threshold,
+  threshold_results$Specificity,
+  col = "darkgreen",
+  lwd = 2
+)
+
+# Highlight the selected optimal threshold
+abline(
+  v = best_threshold$Threshold,
+  col = "black",
+  lty = 2,
+  lwd = 2
+)
+
+# Add the chart legend
+legend(
+  "bottomright",
+  legend = c("Balanced Accuracy",
+             "Sensitivity",
+             "Specificity",
+             "Optimal Threshold"),
+  col = c("steelblue", "tomato", "darkgreen", "black"),
+  lty = c(1, 1, 1, 2),
+  lwd = c(3, 2, 2, 2),
+  bty = "n"
+)
+```
+
+
+### 2.8.7 Optimized Logistic Regression Performance
+I used the optimized classification threshold of 0.05 to improve the Logistic Regression model's ability to identify potentially hazardous asteroids. When evaluated using the internal validation dataset, the model achieved an overall accuracy of 64.10%, sensitivity of 75.06%, specificity of 63.41%, and balanced accuracy of 69.23%.
+When I tested it on the internal validation dataset, the model got it right 64.10% of the time. It was really good at finding the things I was looking for, getting 75.06% of them correct. But it wasn't as good at figuring out when something wasn't what I was looking for, only getting 63.41% of those right. Overall, the model's balanced accuracy was 69.23%.
+
+The model got it right for 307 asteroids that could be dangerous and 4,126 that are not. But it made mistakes too - 102 dangerous ones were thought to be safe and 2,381 safe ones were thought to be dangerous.
+
+These findings show that making the standards for classifying asteroids a bit lower really helped the model find ones that could be dangerous. But this also meant more asteroids were wrongly labeled as hazards. It's a balance between being careful and being accurate.
+
+```{r optimized-logistic-performance}
+
+# Retrieve the optimized classification threshold
+optimal_threshold <- best_threshold$Threshold
+
+# Generate classifications using the optimized threshold
+optimized_predictions <- factor(
+  ifelse(validation_probabilities >= optimal_threshold,
+         "Y", "N"),
+  levels = c("N", "Y")
+)
+
+# Generate the optimized confusion matrix
+optimized_logistic_cm <- confusionMatrix(
+  optimized_predictions,
+  validation_data$pha,
+  positive = "Y"
+)
+
+# Display the confusion matrix and performance statistics
+optimized_logistic_cm
+```
+
+### 2.8.8 Logistic Regression ROC and AUC Analysis
+I used the Receiver Operating Characteristic (ROC) curve to see how well the Logistic Regression model could distinguish between potentially hazardous and non-potentially hazardous asteroids. The curve shows the relationship between the true positive rate and false positive rate as the classification threshold changes. The ROC curve was generated using the internal validation dataset.
+This curve shows what happens when we change the threshold for classifying asteroids: it balances the number of correct warnings about hazardous asteroids with the number of false alarms about safe ones. The ROC curve was tested using the internal validation dataset to get a sense of how it works.
+
+The model achieved an Area Under the Curve (AUC) of 0.7425, which indicates that it performed better than random guessing, represented by an AUC of 0.50. However, the result also shows that the model has limitations in distinguishing between the two categories using the selected orbital characteristics.
+This score is called the Area Under the Curve, or AUC for short. An AUC of 0.50 would be like flipping a coin, so the model is doing a bit better than that. But the score also shows that the model has some trouble telling the two categories apart based on the orbital characteristics chosen.
+
+```{r logistic-roc-auc}
+
+# Install pROC if it is not already installed
+if (!require("pROC")) {
+  install.packages("pROC")
+}
+
+# Load the pROC package
+library(pROC)
+
+# Generate the ROC curve using internal validation data
+logistic_roc <- roc(
+  response = validation_data$pha,
+  predictor = validation_probabilities,
+  levels = c("N", "Y"),
+  direction = "<"
+)
+
+# Calculate the Area Under the Curve
+logistic_auc <- auc(logistic_roc)
+
+# Display the AUC value
+logistic_auc
+
+# Plot the ROC curve
+plot(
+  logistic_roc,
+  col = "steelblue",
+  lwd = 3,
+  main = "Logistic Regression ROC Curve",
+  print.auc = TRUE,
+  legacy.axes = TRUE
+)
+```
+
+## 2.9 Random Forest Model
+
+### 2.9.1 Random Forest Package Preparation
+The randomForest package was used to develop the second machine learning classification model. The package was installed if it was not already available in the R environment and then loaded for use in the analysis. The installed package version, 4.7-1.2, was verified to support reproducibility of the analysis.
+
+```{r random-forest-setup}
+
+# Install randomForest if it is not already installed
+if (!require("randomForest")) {
+  install.packages("randomForest")
+}
+
+# Load the randomForest package
+library(randomForest)
+
+# Verify the installed package version
+packageVersion("randomForest")
+
+```
+### 2.9.2 Initial Random Forest Model
+I chose Random Forest as the second classification model because of its ability to identify complex and nonlinear relationships between variables. The model was trained using the same development dataset and six orbital characteristics used to develop the Logistic Regression model.This model was trained with the same data I used earlier and looked at the same six things that affect orbits, just like I did with Logistic Regression.
+
+The Random Forest model was set up to create 500 decision trees, and it looked at two variables at a time when making a decision. It also figured out which variables were most important, and a random seed was used so the results could be repeated.
+
+The first results showed that the model made mistakes about 5.94% of the time. This might seem like a small error, but when I looked closer, I found that the model only correctly identified 20 out of 1,637 asteroids that could be hazardous. This shows just how hard it is to deal with uneven data and why I needed to look beyond just how often the model is right overall.
+
+```{r random-forest-training}
+
+# Set the random seed for reproducibility
+set.seed(1)
+
+# Train the initial Random Forest classification model
+random_forest_model <- randomForest(
+  pha ~ e + a + q + i + om + w,
+  data = development_data,
+  ntree = 500,
+  mtry = 2,
+  importance = TRUE
+)
+
+# Display the Random Forest model summary
+print(random_forest_model)
+
+```
+### 2.9.3 Random Forest Validation Predictions
+I tested the Random Forest model with our internal validation data and the standard cutoff point of 0.50. The results showed the model was right about 93.97% of the time. However, it only spotted one asteroid that could be dangerous. The model's balanced accuracy was around 50.05%.
+
+I found that the Random Forest model struggled just as much as the Logistic Regression model when it came to spotting hazardous asteroids using the standard threshold. So, I decided to try out different thresholds to see if I could get better results and detect more of these potentially dangerous asteroids.
+
+```{r random-forest-predictions}
+
+# Generate predicted probabilities for the positive class
+rf_validation_probabilities <- predict(
+  random_forest_model,
+  newdata = validation_data,
+  type = "prob"
+)[, "Y"]
+
+# Generate classifications using the default threshold
+rf_validation_predictions <- factor(
+  ifelse(rf_validation_probabilities >= 0.50,
+         "Y", "N"),
+  levels = c("N", "Y")
+)
+
+# Generate the Random Forest confusion matrix
+rf_validation_cm <- confusionMatrix(
+  rf_validation_predictions,
+  validation_data$pha,
+  positive = "Y"
+)
+
+# Display the confusion matrix and performance statistics
+rf_validation_cm
+
+```
+### 2.9.4 Random Forest Threshold Optimization
+I tested different cutoff points, from 0.01 to 0.50, using the validation data I had on hand. This was similar to what I did with the Logistic Regression model. To figure out which point worked best, I looked at the balanced accuracy.
+
+The results were clear: a threshold of 0.05 worked best, giving a balanced accuracy of 71.06%. This was better than the default threshold of 0.5. By adjusting the threshold, the model got better at spotting asteroids that could be hazardous.
+
+```{r random-forest-threshold}
+
+# Evaluate alternative classification thresholds
+rf_threshold_results <- sapply(thresholds, function(t) {
+  predictions <- factor(
+    ifelse(rf_validation_probabilities >= t, "Y", "N"),
+    levels = c("N", "Y")
+  )
+
+  confusionMatrix(predictions, validation_data$pha,
+                  positive = "Y")$byClass["Balanced Accuracy"]
+})
+
+# Identify the best classification threshold
+rf_best_threshold <- thresholds[which.max(rf_threshold_results)]
+
+# Display the best threshold and balanced accuracy
+rf_best_threshold
+max(rf_threshold_results)
+
+```
+## 2.10 Model Comparison
+I compared the performance of the Baseline, Logistic Regression, and Random Forest models using balanced accuracy. The Baseline model achieved a balanced accuracy of 50.00%, while the optimized Logistic Regression model achieved 69.23% and the optimized Random Forest model achieved 71.06% on the internal validation dataset.
+
+Since Random Forest achieved the highest balanced accuracy, I selected it as the final classification model. The model was then retrained using the entire training dataset before being evaluated on the reserved test dataset.
+
+```{r model-comparison}
+
+# Compare model performance using balanced accuracy
+model_comparison <- data.frame(
+  Model = c("Baseline", "Logistic Regression", "Random Forest"),
+  Balanced_Accuracy = c(
+    0.50,
+    max(threshold_results$Balanced_Accuracy),
+    max(rf_threshold_results)
+  )
+)
+
+# Display the model comparison
+model_comparison
+
+```
+## 2.11 Final Model Evaluation
+After selecting Random Forest as my final model, I retrained it using the complete training dataset of 34,582 observations. I continued using the same six orbital characteristics, 500 decision trees, and two randomly selected predictor variables at each split.
+
+I then evaluated the model using the reserved test dataset of 8,644 observations and applied the previously selected classification threshold of 0.05.
+
+The final model achieved an overall accuracy of 63.15%, sensitivity of 82.39%, specificity of 61.95%, and balanced accuracy of 72.17%.
+
+The model correctly identified 421 of the 511 potentially hazardous asteroids and 5,038 non-PHAs. However, it incorrectly classified 90 PHAs as non-PHAs and 3,095 non-PHAs as PHAs.
+
+The precision was 11.97%, and the negative predictive value was 98.25%. Although lowering the classification threshold improved the detection of potentially hazardous asteroids, it also increased the number of false positives.
+
+```{r final-model-evaluation}
+
+# Set the random seed for reproducibility
+set.seed(1)
+
+# Retrain the selected model using all training data
+final_model <- randomForest(
+  pha ~ e + a + q + i + om + w,
+  data = train_model,
+  ntree = 500,
+  mtry = 2
+)
+
+# Generate probabilities using the reserved test dataset
+final_probabilities <- predict(
+  final_model,
+  newdata = test_model,
+  type = "prob"
+)[, "Y"]
+
+# Apply the previously selected threshold
+final_predictions <- factor(
+  ifelse(final_probabilities >= rf_best_threshold, "Y", "N"),
+  levels = c("N", "Y")
+)
+
+# Evaluate final model performance
+final_cm <- confusionMatrix(
+  final_predictions,
+  test_model$pha,
+  positive = "Y"
+)
+
+final_cm
+
+```
+
+# 3. Results
+This project aimed to find out if we can use certain traits of asteroids' orbits to predict which ones might be dangerous using machine learning. We cleaned up the data and ended up with 43,226 observations of asteroids, and about 5.92% of them were considered potentially hazardous.
+
+When I looked at the data, I noticed a big difference in the number of items in each group. This made me decide to use a fair way to measure how good the models were. At first, the models were very good at making correct guesses overall, but they had trouble spotting asteroids that could be dangerous.
+
+Changing the classification threshold improved the performance of both models. The Logistic Regression model achieved a balanced accuracy of 69.23%, and the Random Forest model did a bit better at 71.06%. This was an improvement over the Baseline model, which had a balanced accuracy of 50%.
+
+I chose Random Forest for my final model and tested it with the data I had set aside. The model achieved a balanced accuracy of 72.17%. This was an improvement of 22.17 percentage points over the Baseline model.
+
+The final model got it right for 421 out of 511 asteroids that could be dangerous, which is about 82.39% of the time. But it was only precise about 11.97% of the time, and it gave a lot of false alarms. This shows that while the model was better at finding potential threats, it was not as good at figuring out which ones were really dangerous.
+
+The findings show that the chosen orbit details are helpful in figuring out which asteroids might be hazardous, and this is true even if we don't consider the two main factors that are normally used to decide if an asteroid is a Potential Hazardous Asteroid.
+
+# 4. Conclusion
+This project was about finding out if we can use certain things about an asteroid's orbit to figure out if it's dangerous. I made two computer programs, one called Logistic Regression and the other Random Forest, to see if they could predict which asteroids are hazardous. Then I compared how well they worked with a simple model to see which one was best.
+
+The Random Forest model performed better than the other models when comparing balanced accuracy. I tested the final model using a separate dataset, and it achieved a balanced accuracy of 72.17%. It was also able to correctly identify 82.39% of the potentially hazardous asteroids.
+
+I learned a lot from this project, especially about how class imbalance can mess up classification results. At first, my models were pretty good at getting the overall accuracy right, but they had a hard time spotting asteroids that could be hazardous. However, when I tweaked the classification threshold and used balanced accuracy, things got better. This made my model work a lot better, which was a big relief.
+
+This project had a limitation - it didn't consider absolute magnitude and minimum orbit intersection distance. These two things are closely tied to the official rules for deciding if an asteroid is potentially hazardous. By leaving them out, I could see how well other factors related to an asteroid's orbit could predict its behavior.
+
+There's a big problem with the model - it gives a lot of false alarms and misses some asteroids that could be really dangerous. This means we can't use it instead of the methods NASA already has. Just because an asteroid is labeled as potentially hazardous, it doesn't mean it will actually hit Earth.
+
+We can further research other physical and orbital characteristics. We can also look into different ways to handle class imbalance and try out other machine learning algorithms.
+
+This project showed how data science and machine learning can be used with real astronomical data. It also pointed out that getting the data ready, picking the right model, and using the right metrics to evaluate it are all crucial steps. By doing so, it made clear that these factors are essential to getting good results.
+
+# 5. References
+1. NASA Jet Propulsion Laboratory (JPL). Small-Body Database Query. Center for Near Earth Object Studies (CNEOS). https://ssd.jpl.nasa.gov/tools/sbdb_query.html
+
+2. NASA Jet Propulsion Laboratory (JPL). Near-Earth Object Groups and Potentially Hazardous Asteroid Classification Criteria. https://cneos.jpl.nasa.gov/about/neo_groups.html
+
+3. R Core Team. R: A Language and Environment for Statistical Computing. R Foundation for Statistical Computing, Vienna, Austria. https://www.r-project.org/
+
+4. Kuhn, M. (2008). Building Predictive Models in R Using the caret Package. Journal of Statistical Software, 28(5), 1–26. https://doi.org/10.18637/jss.v028.i05
+
+5. Breiman, L. (2001). Random Forests. Machine Learning, 45, 5–32. https://doi.org/10.1023/A:1010933404324
+
+6. Liaw, A., and Wiener, M. (2002). Classification and Regression by randomForest. R News, 2(3), 18–22. https://CRAN.R-project.org/package=randomForest
+
+7. Robin, X., et al. (2011). pROC: An Open-Source Package for R and S+ to Analyze and Compare ROC Curves. BMC Bioinformatics, 12, 77. https://doi.org/10.1186/1471-2105-12-77
+
+8. OpenAI. (2026). ChatGPT [Large language model].
+https://chatgpt.com/ ; ChatGPT was used as a supplemental learning tool throughout this project to assist with R programming concepts labels, troubleshooting code, interpreting statistical results, and reviewing the written documentation.
